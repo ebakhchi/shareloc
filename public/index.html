@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareLoc — Location-Free Street View &amp; Free Geo Challenges</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <!-- Leaflet for free Challenge Mode guessing map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <link rel="stylesheet" href="/styles.css?v=13" />
+</head>
+<body>
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- ==================== HOME / LANDING VIEW ==================== -->
+  <section id="view-home" class="page-view">
+    <header class="top-nav">
+      <a href="/" class="brand" data-nav="/">
+        <span class="brand-icon">◎</span>
+        <span class="brand-name">ShareLoc</span>
+      </a>
+      <nav class="nav-links">
+        <button class="nav-btn active" data-nav="/">Blind Viewer</button>
+        <button class="nav-btn" data-nav="/create">Create Challenge</button>
+      </nav>
+    </header>
+
+    <main class="home-main">
+      <h1 class="hero-title">
+        Share Street View panoramas<br />
+        <span class="gradient-text">without spoiling where they are.</span>
+      </h1>
+      <p class="hero-sub">
+        Paste any Google Maps Street View link to strip all identifying UI, addresses, road labels, coordinates — Share the raw 360° panorama in Moving, NM, NMPZ, or a custom framing. Enable guessing to turn it into a live challenge.
+      </p>
+
+      <div class="card paste-card">
+        <label class="input-label" for="home-url-input">Google Maps Street View Link</label>
+        <div class="input-row">
+          <input
+            id="home-url-input"
+            type="text"
+            class="text-input"
+            placeholder="Paste https://www.google.com/maps/@... or https://maps.app.goo.gl/..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="btn-open-blind" class="btn btn-primary">
+            <span>Open Blind View</span>
+            <span class="arrow">→</span>
+          </button>
+        </div>
+
+        <div class="options-bar">
+          <div class="option-group">
+            <span class="option-label">Mode</span>
+            <div class="pill-group" id="home-mode-pills">
+              <button class="pill" data-mode="Moving" title="Pan, zoom, and move along roads">Moving</button>
+              <button class="pill active" data-mode="NM" title="Pan and zoom, no moving">NM</button>
+              <button class="pill" data-mode="NMPZ" title="Locked default road orientation — no move, pan, or zoom">NMPZ</button>
+              <button class="pill" data-mode="Custom NMPZ" title="Pick your own exact perspective &amp; zoom and lock recipients to it">Custom NMPZ</button>
+            </div>
+          </div>
+
+          <label class="toggle-label">
+            <input type="checkbox" id="home-compass-toggle" checked />
+            <span>Show Compass</span>
+          </label>
+
+          <label class="toggle-label" title="Include an interactive guessing map and shared leaderboard on this link">
+            <input type="checkbox" id="home-guess-toggle" />
+            <span>Enable Guessing Map</span>
+          </label>
+
+          <button id="btn-home-share" class="btn btn-secondary btn-sm">
+            Create Blind Share Link
+          </button>
+        </div>
+
+        <div id="home-error" class="error-banner hidden"></div>
+
+        <div id="home-share-result" class="share-result hidden">
+          <span class="share-result-label">Blind Link Ready (zero coordinates in URL):</span>
+          <div class="share-result-row">
+            <input id="home-share-url" type="text" class="text-input mono" readonly />
+            <button id="btn-copy-home-share" class="btn btn-primary btn-sm">Copy</button>
+            <button id="btn-visit-home-share" class="btn btn-secondary btn-sm">Open</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="quick-actions">
+        <button id="btn-try-demo" class="ghost-action">
+          <span class="dot"></span> Try a Mystery Location
+        </button>
+        <button class="ghost-action" data-nav="/create">
+          <span class="dot violet"></span> Build a Multi-Round Geo Challenge
+        </button>
+      </div>
+
+      <div class="feature-grid">
+        <div class="feature-item">
+          <div class="feature-icon">1</div>
+          <h3>Paste &amp; Share Blindly</h3>
+          <p>
+            Paste any Google Maps Street View link, <code>maps.app.goo.gl</code> short link, or unofficial photosphere.
+            Pick <strong>Moving</strong>, <strong>NM</strong>, <strong>NMPZ</strong> (default road view), or <strong>Custom NMPZ</strong> (frame your own angle &amp; zoom in the preview), then open or copy a zero-leak share link.
+          </p>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">2</div>
+          <h3>Controls, Shots &amp; Guessing</h3>
+          <p>
+            Drag to pan, scroll to zoom, <code>R</code> to reset, <code>H</code> to hide UI, <code>F</code> for fullscreen, or <strong>📷 Shot</strong> for raw PNGs.
+            Turn on <strong>Enable Guessing Map</strong> for a hover-to-expand map (<code>↖</code>/<code>↘</code> for 3 saved sizes, <code>Space</code> to guess), shared leaderboard, and post-guess Google Maps link.
+          </p>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">3</div>
+          <h3>Multi-Round Challenges</h3>
+          <p>
+            Open <strong>Create Challenge</strong> to paste 1–20 Street View links, set a mode &amp; timer, and share a free GeoGuessr-style game.
+            Coordinates stay hidden until guessed, finishing unlocks the shared <strong>Challenge Leaderboard</strong>, and <strong>🔁 Reshare</strong> keeps the author’s presets locked.
+          </p>
+        </div>
+      </div>
+    </main>
+
+    <footer class="club-trademark">
+      <span class="club-credit">Courtesy of the University of Waterloo GeoGuessr Club</span>
+      <div class="club-links">
+        <a href="https://discord.gg/mWvW7aRqVQ" target="_blank" rel="noopener noreferrer">Discord</a>
+        <span class="club-sep">·</span>
+        <a href="https://www.instagram.com/uwgeoguessr/" target="_blank" rel="noopener noreferrer">Instagram</a>
+        <span class="club-sep">·</span>
+        <a href="https://linktr.ee/uwgeoguessr" target="_blank" rel="noopener noreferrer">Linktree</a>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ==================== CHALLENGE BUILDER VIEW ==================== -->
+  <section id="view-create" class="page-view hidden">
+    <header class="top-nav">
+      <a href="/" class="brand" data-nav="/">
+        <span class="brand-icon">◎</span>
+        <span class="brand-name">ShareLoc</span>
+      </a>
+      <nav class="nav-links">
+        <button class="nav-btn" data-nav="/">Blind Viewer</button>
+        <button class="nav-btn active" data-nav="/create">Create Challenge</button>
+      </nav>
+    </header>
+
+    <main class="create-main">
+      <div class="create-header">
+        <h1>Create a Free Geo Challenge</h1>
+        <p>Paste Google Maps Street View links (one per line). Coordinates stay hidden on the server until each round is guessed.</p>
+      </div>
+
+      <div class="card create-card">
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="input-label" for="chal-title">Challenge Title</label>
+            <input id="chal-title" type="text" class="text-input" placeholder="e.g., Europe Hard Mode, Iconic Bridges..." value="Custom Street View Challenge" />
+          </div>
+
+          <div class="form-field">
+            <label class="input-label">Game Mode</label>
+            <div class="pill-group" id="chal-mode-pills">
+              <button class="pill" data-mode="Moving">Moving</button>
+              <button class="pill active" data-mode="NM">NM</button>
+              <button class="pill" data-mode="NMPZ" title="Each round spawns facing the default road direction, locked">NMPZ</button>
+              <button class="pill" data-mode="Custom NMPZ" title="Each round locks to the exact angle &amp; zoom from its URL">Custom NMPZ</button>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label class="input-label" for="chal-timer">Round Timer</label>
+            <select id="chal-timer" class="text-input">
+              <option value="0">No Time Limit</option>
+              <option value="30">30 seconds</option>
+              <option value="60" selected>60 seconds</option>
+              <option value="120">2 minutes</option>
+              <option value="180">3 minutes</option>
+            </select>
+          </div>
+
+          <div class="form-field align-end">
+            <label class="toggle-label">
+              <input type="checkbox" id="chal-compass-toggle" checked />
+              <span>Show Compass</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-field" style="margin-top: 18px;">
+          <div class="label-row">
+            <label class="input-label" for="chal-urls">Street View Links (1 to 20 rounds, one per line)</label>
+            <button id="btn-fill-sample-chal" class="link-btn" type="button">Load 5-Round Mystery Pack</button>
+          </div>
+          <textarea
+            id="chal-urls"
+            class="text-input textarea mono"
+            rows="6"
+            placeholder="https://www.google.com/maps/@...&#10;https://maps.app.goo.gl/...&#10;..."
+          ></textarea>
+        </div>
+
+        <div id="chal-error" class="error-banner hidden"></div>
+
+        <div class="create-actions">
+          <button id="btn-create-chal" class="btn btn-primary">
+            Generate Challenge Link
+          </button>
+        </div>
+
+        <div id="chal-share-result" class="share-result hidden">
+          <span class="share-result-label">Challenge Ready! Share this link with players:</span>
+          <div class="share-result-row">
+            <input id="chal-share-url" type="text" class="text-input mono" readonly />
+            <button id="btn-copy-chal-share" class="btn btn-primary btn-sm">Copy Link</button>
+            <button id="btn-play-chal" class="btn btn-secondary btn-sm">Play Now →</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ==================== FULLSCREEN PANORAMA / CHALLENGE PLAY VIEW ==================== -->
+  <section id="view-pano" class="pano-page hidden">
+    <!-- WebGL Panorama Mount -->
+    <div id="pano-mount" class="pano-mount"></div>
+
+    <!-- Loading Indicator -->
+    <div id="pano-loader" class="pano-loader hidden">
+      <div class="spinner"></div>
+      <span id="pano-loader-text">Loading panorama...</span>
+    </div>
+
+    <!-- Top Compass Bar -->
+    <div id="compass-wrap" class="compass-wrap hud-element">
+      <div class="compass-track">
+        <div id="compass-strip" class="compass-strip"></div>
+        <div class="compass-center-tick"></div>
+      </div>
+    </div>
+
+    <!-- Top-Left Back / Brand Pill -->
+    <div class="hud-top-left hud-element">
+      <button id="btn-pano-home" class="hud-pill-btn" title="Back to ShareLoc Home">
+        <span class="brand-icon-sm">◎</span> ShareLoc
+      </button>
+      <span id="hud-mode-badge" class="mode-badge">NM</span>
+    </div>
+
+    <!-- Custom NMPZ Framing Helper Banner (author only) -->
+    <div id="framing-banner" class="framing-banner hud-element hidden">
+      <span>🎯 Frame your Custom NMPZ shot — pan &amp; zoom, then click <strong>Share Blind Link</strong> to lock this perspective.</span>
+    </div>
+
+    <!-- Top-Right Challenge Status HUD (only visible in Challenge Mode) -->
+    <div id="chal-hud" class="chal-hud hud-element hidden">
+      <div class="chal-hud-item">
+        <span class="chal-hud-label">CHALLENGE</span>
+        <span id="hud-chal-title" class="chal-hud-val">—</span>
+      </div>
+      <div class="chal-hud-item">
+        <span class="chal-hud-label">ROUND</span>
+        <span id="hud-chal-round" class="chal-hud-val mono">1 / 5</span>
+      </div>
+      <div class="chal-hud-item" id="hud-timer-box">
+        <span class="chal-hud-label">TIME</span>
+        <span id="hud-chal-timer" class="chal-hud-val mono">01:00</span>
+      </div>
+      <div class="chal-hud-item">
+        <span class="chal-hud-label">SCORE</span>
+        <span id="hud-chal-score" class="chal-hud-val mono accent">0</span>
+      </div>
+    </div>
+
+    <!-- Bottom-Left Viewer Controls -->
+    <div class="hud-bottom-left hud-element">
+      <div class="ctrl-group">
+        <button id="btn-zoom-in" class="ctrl-btn" title="Zoom In (+)">+</button>
+        <button id="btn-zoom-out" class="ctrl-btn" title="Zoom Out (-)">−</button>
+        <button id="btn-reset-cam" class="ctrl-btn" title="Return to Start (R)">↺</button>
+      </div>
+      <div class="ctrl-group">
+        <button id="btn-screenshot" class="ctrl-btn text-ctrl" title="Save clean PNG screenshot">📷 Shot</button>
+        <button id="btn-hide-hud" class="ctrl-btn text-ctrl" title="Hide UI for clean screenshots (H)">Hide UI</button>
+        <button id="btn-fullscreen" class="ctrl-btn" title="Fullscreen (F)">⛶</button>
+      </div>
+      <div class="ctrl-group" id="standalone-share-group">
+        <button id="btn-view-results" class="ctrl-btn text-ctrl accent-btn hidden" disabled title="Show your result &amp; everyone's guesses">
+          🏆 Leaderboard
+        </button>
+        <button id="btn-share-current" class="ctrl-btn text-ctrl accent-btn" title="Share this exact frame as a blind link">
+          🔗 Share Blind Link
+        </button>
+      </div>
+    </div>
+
+    <!-- Floating Unhide UI Button (visible only when HUD is hidden) -->
+    <button id="btn-show-hud" class="unhide-btn hidden" title="Show UI (H)">Show UI (H)</button>
+
+    <!-- Bottom-Right Guessing Mini-Map (Challenge & BlindView Guessing Mode) -->
+    <div id="guess-map-panel" class="guess-map-panel map-size-1 hud-element hidden">
+      <div class="guess-map-toolbar">
+        <div class="guess-map-btns">
+          <button id="btn-map-grow" class="map-mini-btn" title="Increase map size">↖</button>
+          <button id="btn-map-shrink" class="map-mini-btn" title="Decrease map size">↘</button>
+        </div>
+        <span id="guess-map-hint" class="guess-map-hint">Click map to place pin</span>
+        <div class="guess-map-btns">
+          <button id="btn-map-pin" class="map-mini-btn" title="Pin map open">📌</button>
+        </div>
+      </div>
+      <div id="guess-map" class="guess-map"></div>
+      <div id="guess-name-row" class="guess-name-row hidden">
+        <input id="guess-name-input" type="text" class="guess-name-input" placeholder="Your name (optional)" maxlength="32" />
+      </div>
+      <button id="btn-submit-guess" class="btn btn-guess" disabled>
+        Place your pin on the map
+      </button>
+    </div>
+
+    <!-- Round Result Overlay (Challenge Mode) -->
+    <div id="round-result-overlay" class="result-overlay hidden">
+      <div class="result-card">
+        <div class="result-map-wrap">
+          <div id="result-map" class="result-map"></div>
+        </div>
+        <div class="result-footer">
+          <div class="result-stats">
+            <div class="result-round-label" id="res-round-label">ROUND 1 RESULT</div>
+            <div class="result-score-row">
+              <span id="res-score" class="result-score mono">0</span>
+              <span class="result-score-max mono">/ 5,000 pts</span>
+            </div>
+            <div class="score-bar-track">
+              <div id="res-score-bar" class="score-bar-fill" style="width: 0%"></div>
+            </div>
+            <div id="res-distance" class="result-distance">Your guess was — from the location</div>
+          </div>
+          <div class="result-footer-actions">
+            <a id="res-gmaps-link" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+              Google Maps ↗
+            </a>
+            <button id="btn-next-round" class="btn btn-primary btn-lg">
+              Next Round →
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Share Blind Link Settings Modal (triggered from inside Blind Viewer) -->
+    <div id="share-modal-overlay" class="result-overlay hidden">
+      <div class="share-modal-card">
+        <div class="share-modal-header">
+          <div>
+            <h2 id="share-modal-title">Share Blind Link</h2>
+            <p id="share-modal-sub">Choose the rules and settings for anyone opening this link.</p>
+          </div>
+          <button id="btn-close-share-modal" class="modal-close-btn" title="Close">✕</button>
+        </div>
+
+        <div class="share-modal-body">
+          <div class="form-field">
+            <label class="input-label">Game Mode</label>
+            <div class="pill-group" id="modal-mode-pills">
+              <button class="pill" data-mode="Moving">Moving</button>
+              <button class="pill active" data-mode="NM">NM</button>
+              <button class="pill" data-mode="NMPZ">NMPZ</button>
+              <button class="pill" data-mode="Custom NMPZ">Custom NMPZ</button>
+            </div>
+            <p id="modal-mode-desc" class="modal-mode-desc">
+              Players can pan and zoom freely, but cannot move along roads.
+            </p>
+          </div>
+
+          <div class="share-modal-toggles">
+            <label class="toggle-label">
+              <input type="checkbox" id="modal-compass-toggle" checked />
+              <span>Show Compass</span>
+            </label>
+            <label id="modal-guess-toggle-wrap" class="toggle-label">
+              <input type="checkbox" id="modal-guess-toggle" />
+              <span>Enable Guessing Map &amp; Leaderboard</span>
+            </label>
+          </div>
+
+          <div id="modal-chal-meta" class="modal-chal-meta hidden">
+            <div class="modal-chal-chip">
+              <span class="modal-chal-k">ROUNDS</span>
+              <span id="modal-chal-rounds" class="modal-chal-v mono">5</span>
+            </div>
+            <div class="modal-chal-chip">
+              <span class="modal-chal-k">TIMER</span>
+              <span id="modal-chal-timer" class="modal-chal-v mono">60s</span>
+            </div>
+          </div>
+
+          <div id="modal-share-error" class="error-banner hidden"></div>
+
+          <div class="share-modal-actions">
+            <button id="btn-cancel-share-modal" class="btn btn-secondary">Cancel</button>
+            <button id="btn-confirm-share-modal" class="btn btn-primary">Create &amp; Copy Blind Link</button>
+          </div>
+
+          <div id="modal-share-result" class="share-result hidden">
+            <span class="share-result-label">Blind Link Ready (zero coordinates in URL):</span>
+            <div class="share-result-row">
+              <input id="modal-share-url" type="text" class="text-input mono" readonly />
+              <button id="btn-copy-modal-share" class="btn btn-primary btn-sm">Copy</button>
+              <button id="btn-open-modal-share" class="btn btn-secondary btn-sm">Open</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Blind View Post-Guess Results & Shared Leaderboard Overlay -->
+    <div id="blind-results-overlay" class="result-overlay hidden">
+      <div class="result-card summary-card">
+        <div class="result-map-wrap">
+          <div id="blind-results-map" class="result-map"></div>
+        </div>
+        <div class="summary-body">
+          <div class="summary-top">
+            <div>
+              <div class="result-round-label" id="bv-res-label">YOUR GUESS RESULT</div>
+              <div class="result-score-row">
+                <span id="bv-res-score" class="result-score mono">0</span>
+                <span class="result-score-max mono">/ 5,000 pts</span>
+              </div>
+              <div id="bv-res-distance" class="result-distance" style="margin-top: 4px;">—</div>
+            </div>
+            <div class="summary-actions">
+              <a id="bv-gmaps-link" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+                Google Maps ↗
+              </a>
+              <button id="btn-bv-copy-link" class="btn btn-secondary">Copy Link</button>
+              <button id="btn-bv-back-pano" class="btn btn-primary">Back to Panorama</button>
+            </div>
+          </div>
+          <div class="leaderboard-header">
+            <span>ALL GUESSES ON THIS LINK</span>
+            <span id="bv-res-count" class="mono">0 players</span>
+          </div>
+          <div id="bv-leaderboard-list" class="leaderboard-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Final Challenge Summary Overlay -->
+    <div id="summary-overlay" class="result-overlay hidden">
+      <div class="result-card summary-card">
+        <div class="result-map-wrap">
+          <div id="summary-map" class="result-map"></div>
+        </div>
+        <div class="summary-body">
+          <div class="summary-top">
+            <div>
+              <div class="result-round-label" id="sum-title">CHALLENGE COMPLETE</div>
+              <div class="result-score-row">
+                <span id="sum-total-score" class="result-score mono">0</span>
+                <span id="sum-max-score" class="result-score-max mono">/ 25,000 pts</span>
+              </div>
+            </div>
+            <div class="summary-actions">
+              <button id="btn-summary-reshare" class="btn btn-secondary">🔁 Reshare</button>
+              <button id="btn-copy-summary" class="btn btn-secondary">Copy Score Card</button>
+              <button id="btn-play-again" class="btn btn-primary">Play Again</button>
+              <button id="btn-summary-home" class="btn btn-secondary">Home</button>
+            </div>
+          </div>
+          <div id="summary-rounds-list" class="summary-rounds-list"></div>
+          <div class="leaderboard-header" style="margin-top: 16px;">
+            <span>CHALLENGE LEADERBOARD</span>
+            <span id="sum-lb-count" class="mono">0 players</span>
+          </div>
+          <div id="sum-leaderboard-list" class="leaderboard-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== CUSTOM NMPZ FRAMING PREVIEW MODAL ==================== -->
+  <div id="nmpz-preview-overlay" class="result-overlay hidden">
+    <div class="nmpz-preview-card">
+      <div class="share-modal-header">
+        <div>
+          <h2>Frame Your Custom NMPZ Shot</h2>
+          <p>Drag to rotate and scroll to zoom. Recipients will be locked to this exact view.</p>
+        </div>
+        <button id="btn-close-nmpz-preview" class="modal-close-btn" title="Close">✕</button>
+      </div>
+
+      <div class="nmpz-preview-stage">
+        <div id="nmpz-preview-mount" class="nmpz-preview-mount"></div>
+        <div id="nmpz-preview-loader" class="pano-loader hidden">
+          <div class="spinner"></div>
+          <span>Loading preview...</span>
+        </div>
+        <div id="nmpz-preview-readout" class="nmpz-readout mono">H: 0° · P: 0° · FOV: 75°</div>
+        <div class="nmpz-preview-ctrls">
+          <button id="btn-nmpz-zoom-in" class="ctrl-btn" title="Zoom In">+</button>
+          <button id="btn-nmpz-zoom-out" class="ctrl-btn" title="Zoom Out">−</button>
+          <button id="btn-nmpz-reset" class="ctrl-btn" title="Reset View">↺</button>
+        </div>
+      </div>
+
+      <div id="nmpz-preview-error" class="error-banner hidden"></div>
+
+      <div class="nmpz-preview-footer">
+        <span class="nmpz-preview-tip">Tip: Drag to aim, scroll to zoom in or out.</span>
+        <div class="share-modal-actions">
+          <button id="btn-cancel-nmpz-preview" class="btn btn-secondary">Cancel</button>
+          <button id="btn-confirm-nmpz-preview" class="btn btn-primary">
+            Lock Perspective &amp; Create Link
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js?v=13"></script>
+</body>
+</html>
