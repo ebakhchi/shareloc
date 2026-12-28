@@ -1,4 +1,4 @@
-import { PanoViewer } from "./panoViewer.js?v=8";
+import { PanoViewer } from "./panoViewer.js?v=14";
 
 const MODE_DESCRIPTIONS = {
   Moving: "Players can pan, zoom, and move along adjacent Street View roads.",
@@ -28,6 +28,15 @@ let isRecipientView = false;
 let currentViewGuessId = null;
 let currentPanoData = null;
 let currentOriginalUrl = null;
+let currentAuthorUpload = null; // { uploadId, mediaType, lat, lng, origWidth, origHeight, name }
+let homeSourceTab = "link"; // "link" | "upload"
+let homeUploadedItem = null;
+let chalUploadedRounds = [];
+let uploadLocMap = null;
+let uploadLocMarker = null;
+let uploadLocCoords = null;
+let uploadLocPending = null;
+let uploadLocCallback = null;
 let hudHidden = false;
 
 // Challenge state
@@ -244,12 +253,15 @@ function showPage(name) {
 }
 
 function buildGoogleMapsPanoUrl({ panoid, actualLat, actualLng, heading = 0, pitch = 0 }) {
+  if (!panoid) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${actualLat},${actualLng}`)}`;
+  }
   const params = new URLSearchParams({
     api: "1",
     map_action: "pano",
     viewpoint: `${actualLat},${actualLng}`,
   });
-  if (panoid) params.set("pano", panoid);
+  params.set("pano", panoid);
   if (Number.isFinite(heading)) params.set("heading", String(Math.round(heading * 10) / 10));
   if (Number.isFinite(pitch)) params.set("pitch", String(Math.round(pitch * 10) / 10));
   return `https://www.google.com/maps/@?${params.toString()}`;
@@ -263,18 +275,21 @@ function openStandalonePano(
     guessingEnabled = false,
     viewId = null,
     originalUrl = null,
+    authorUpload = null,
     framingCustomNmpz = false,
   } = {}
 ) {
+  const isFlat = pano && pano.mediaType === "upload_flat";
   activeChallenge = null;
-  currentMode = mode;
-  currentShowCompass = showCompass;
+  currentMode = isFlat ? "NMPZ" : mode;
+  currentShowCompass = isFlat ? false : showCompass;
   currentGuessingEnabled = Boolean(guessingEnabled && viewId);
   currentViewId = viewId;
   isRecipientView = Boolean(viewId);
   currentViewGuessId = viewId ? localStorage.getItem(`bv_guess_${viewId}`) : null;
   currentPanoData = pano;
   currentOriginalUrl = originalUrl;
+  currentAuthorUpload = authorUpload;
   roundSubmitted = false;
 
   showPage("pano");
@@ -286,9 +301,13 @@ function openStandalonePano(
   $("blind-results-overlay").classList.add("hidden");
   $("share-modal-overlay").classList.add("hidden");
   $("standalone-share-group").classList.remove("hidden");
-  $("compass-wrap").classList.toggle("hidden", !showCompass);
-  $("framing-banner").classList.toggle("hidden", !framingCustomNmpz);
-  $("hud-mode-badge").textContent = framingCustomNmpz ? "CUSTOM NMPZ · FRAMING" : mode.toUpperCase();
+  $("compass-wrap").classList.toggle("hidden", !currentShowCompass);
+  $("framing-banner").classList.toggle("hidden", !framingCustomNmpz || isFlat);
+  $("hud-mode-badge").textContent = isFlat
+    ? "NMPZ · PHOTO"
+    : framingCustomNmpz
+      ? "CUSTOM NMPZ · FRAMING"
+      : currentMode.toUpperCase();
 
   const shareBtn = $("btn-share-current");
   if (isRecipientView) {
@@ -523,6 +542,9 @@ function loadChallengeRound(idx) {
 
   $("round-result-overlay").classList.add("hidden");
   $("hud-chal-round").textContent = `${idx + 1} / ${activeChallenge.roundCount}`;
+  // Hide compass on flat NMPZ uploaded rounds
+  const isFlat = roundPano.mediaType === "upload_flat";
+  $("compass-wrap").classList.toggle("hidden", isFlat || !activeChallenge.showCompass);
   // Show optional player name input on Round 1; remember it for the rest of the challenge
   $("guess-name-row").classList.toggle("hidden", idx !== 0);
 
@@ -1047,6 +1069,215 @@ function openNmpzPreviewModal(ctx) {
   updateNmpzReadout(nmpzPreviewViewer.getCamera());
 }
 
+// ==================== UPLOAD PHOTOSPHERE / JPEG & LOCATION PICKER ====================
+function readImageDimensions(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const dims = { width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
+      URL.revokeObjectURL(url);
+      resolve(dims);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve({ width: 0, height: 0 });
+    };
+    img.src = url;
+  });
+}
+
+async function uploadImageFile(file) {
+  const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+  if (!allowed.includes((file.type || "").toLowerCase())) {
+    throw new Error("Please upload a JPEG, PNG, or WebP image.");
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error("Image is too large (max 25 MB).");
+  }
+  const dims = await readImageDimensions(file);
+  const res = await fetch("/api/upload", {
+    method: "POST",
+    headers: {
+      "Content-Type": file.type || "image/jpeg",
+      "X-Image-Width": String(dims.width || 0),
+      "X-Image-Height": String(dims.height || 0),
+    },
+    body: file,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to upload image.");
+  return {
+    uploadId: data.uploadId,
+    mediaUrl: data.mediaUrl,
+    isPanorama: Boolean(data.isPanorama),
+    gpanoDetected: Boolean(data.gpanoDetected),
+    mediaType: data.mediaType,
+    origWidth: data.width || dims.width || null,
+    origHeight: data.height || dims.height || null,
+    name: file.name || "uploaded.jpg",
+  };
+}
+
+function updateUploadDetectBadge(isPano) {
+  const badge = $("upload-loc-badge");
+  if (!badge) return;
+  badge.textContent = isPano ? "Detected: 360° Photosphere" : "Detected: Regular Photo (Locked NMPZ)";
+  badge.classList.toggle("is-flat", !isPano);
+}
+
+function closeUploadLocModal() {
+  $("upload-loc-overlay").classList.add("hidden");
+  uploadLocPending = null;
+  uploadLocCallback = null;
+  uploadLocCoords = null;
+  if (uploadLocMarker && uploadLocMap) {
+    uploadLocMap.removeLayer(uploadLocMarker);
+    uploadLocMarker = null;
+  }
+}
+
+function openUploadLocModal(uploadMeta, onConfirmed, existingCoords = null) {
+  uploadLocPending = { ...uploadMeta };
+  uploadLocCallback = onConfirmed;
+  uploadLocCoords = existingCoords ? { ...existingCoords } : null;
+
+  $("upload-loc-thumb").src = uploadMeta.mediaUrl;
+  $("upload-loc-filename").textContent = uploadMeta.name || "photo.jpg";
+  $("upload-is-pano-toggle").checked = Boolean(uploadMeta.isPanorama);
+  updateUploadDetectBadge(Boolean(uploadMeta.isPanorama));
+  showError("upload-loc-error", "");
+
+  const confirmBtn = $("btn-confirm-upload-loc");
+  if (uploadLocCoords) {
+    confirmBtn.disabled = false;
+    $("upload-loc-coords").textContent = `Pinned: ${uploadLocCoords.lat.toFixed(5)}, ${uploadLocCoords.lng.toFixed(5)}`;
+  } else {
+    confirmBtn.disabled = true;
+    $("upload-loc-coords").textContent = "Click anywhere on the map to drop the target pin";
+  }
+
+  $("upload-loc-overlay").classList.remove("hidden");
+
+  if (!uploadLocMap) {
+    uploadLocMap = L.map("upload-loc-map", { center: [20, 0], zoom: 2, worldCopyJump: true });
+    addBaseTiles(uploadLocMap);
+    uploadLocMap.on("click", (e) => {
+      uploadLocCoords = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (uploadLocMarker) {
+        uploadLocMarker.setLatLng(e.latlng);
+      } else {
+        uploadLocMarker = L.marker(e.latlng, { icon: createPinIcon("bv-pin-actual") }).addTo(uploadLocMap);
+      }
+      $("btn-confirm-upload-loc").disabled = false;
+      $("upload-loc-coords").textContent = `Pinned: ${uploadLocCoords.lat.toFixed(5)}, ${uploadLocCoords.lng.toFixed(5)}`;
+    });
+  }
+
+  if (uploadLocMarker) {
+    uploadLocMap.removeLayer(uploadLocMarker);
+    uploadLocMarker = null;
+  }
+  if (uploadLocCoords) {
+    uploadLocMarker = L.marker([uploadLocCoords.lat, uploadLocCoords.lng], {
+      icon: createPinIcon("bv-pin-actual"),
+    }).addTo(uploadLocMap);
+    uploadLocMap.setView([uploadLocCoords.lat, uploadLocCoords.lng], 10);
+  } else {
+    uploadLocMap.setView([20, 0], 2);
+  }
+  setTimeout(() => uploadLocMap && uploadLocMap.invalidateSize(), 100);
+}
+
+function syncHomeModeControlsForUpload() {
+  const pills = $("home-mode-pills").querySelectorAll(".pill");
+  const compassToggle = $("home-compass-toggle");
+
+  if (homeSourceTab !== "upload" || !homeUploadedItem) {
+    pills.forEach((b) => (b.disabled = false));
+    compassToggle.disabled = false;
+    compassToggle.closest(".toggle-label")?.classList.remove("is-locked");
+    return;
+  }
+
+  const isFlat = homeUploadedItem.mediaType === "upload_flat";
+  if (isFlat) {
+    setActivePillMode("home-mode-pills", "NMPZ");
+    pills.forEach((b) => {
+      b.disabled = b.dataset.mode !== "NMPZ";
+    });
+    compassToggle.checked = false;
+    compassToggle.disabled = true;
+    compassToggle.closest(".toggle-label")?.classList.add("is-locked");
+  } else {
+    // 360° uploaded photosphere supports NM, NMPZ, Custom NMPZ (no street links for Moving)
+    if (getActivePillMode("home-mode-pills") === "Moving") {
+      setActivePillMode("home-mode-pills", "NM");
+    }
+    pills.forEach((b) => {
+      b.disabled = b.dataset.mode === "Moving";
+    });
+    compassToggle.disabled = false;
+    compassToggle.closest(".toggle-label")?.classList.remove("is-locked");
+  }
+}
+
+function renderHomeUploadedState() {
+  const dropzone = $("home-dropzone");
+  const chip = $("home-uploaded-chip");
+  if (!homeUploadedItem) {
+    dropzone.classList.remove("hidden");
+    chip.classList.add("hidden");
+    syncHomeModeControlsForUpload();
+    return;
+  }
+  dropzone.classList.add("hidden");
+  chip.classList.remove("hidden");
+  $("home-uploaded-thumb").src = homeUploadedItem.mediaUrl;
+  $("home-uploaded-name").textContent = homeUploadedItem.name;
+  const badge = $("home-uploaded-badge");
+  const isPano = homeUploadedItem.mediaType === "upload_pano";
+  badge.textContent = isPano ? "360° Photosphere" : "Regular Photo · NMPZ";
+  badge.classList.toggle("is-flat", !isPano);
+  $("home-uploaded-loc").textContent = `Pinned: ${homeUploadedItem.lat.toFixed(4)}, ${homeUploadedItem.lng.toFixed(4)} ✓`;
+  syncHomeModeControlsForUpload();
+}
+
+function renderChalUploadsList() {
+  const list = $("chal-uploads-list");
+  if (!chalUploadedRounds.length) {
+    list.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  list.classList.remove("hidden");
+  list.innerHTML = chalUploadedRounds
+    .map((item, idx) => {
+      const isPano = item.mediaType === "upload_pano";
+      return `
+        <div class="chal-upload-item">
+          <img class="uploaded-thumb" src="${item.mediaUrl}" alt="Round preview" />
+          <div class="uploaded-meta">
+            <div class="uploaded-title-row">
+              <span class="uploaded-name">${escapeHtml(item.name)}</span>
+              <span class="uploaded-type-badge ${isPano ? "" : "is-flat"}">${isPano ? "360° Photosphere" : "Regular NMPZ"}</span>
+            </div>
+            <div class="uploaded-loc mono">Pinned: ${item.lat.toFixed(4)}, ${item.lng.toFixed(4)} ✓</div>
+          </div>
+          <button class="modal-close-btn" type="button" data-remove-chal-upload="${idx}" title="Remove round">✕</button>
+        </div>`;
+    })
+    .join("");
+
+  list.querySelectorAll("[data-remove-chal-upload]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const i = parseInt(btn.dataset.removeChalUpload, 10);
+      chalUploadedRounds.splice(i, 1);
+      renderChalUploadsList();
+    });
+  });
+}
+
 function initEvents() {
   // Top nav SPA links
   document.querySelectorAll("[data-nav]").forEach((el) => {
@@ -1059,6 +1290,186 @@ function initEvents() {
   bindPillGroup("home-mode-pills");
   bindPillGroup("chal-mode-pills");
   bindPillGroup("modal-mode-pills", (mode) => updateModalModeDesc(mode));
+
+  // Home source tabs: Street View Link vs Upload Photosphere / JPEG
+  $("home-source-tabs").querySelectorAll(".source-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      homeSourceTab = tab.dataset.source;
+      $("home-source-tabs").querySelectorAll(".source-tab").forEach((t) => {
+        t.classList.toggle("active", t === tab);
+      });
+      $("home-source-link").classList.toggle("hidden", homeSourceTab !== "link");
+      $("home-source-upload").classList.toggle("hidden", homeSourceTab !== "upload");
+      showError("home-error", "");
+      syncHomeModeControlsForUpload();
+    });
+  });
+
+  // Home upload dropzone + file input
+  const handleHomeFileSelected = async (file) => {
+    if (!file) return;
+    showError("home-error", "");
+    try {
+      showToast("Uploading & checking image...");
+      const meta = await uploadImageFile(file);
+      openUploadLocModal(meta, (confirmed) => {
+        homeUploadedItem = confirmed;
+        renderHomeUploadedState();
+        showToast(
+          confirmed.mediaType === "upload_pano"
+            ? "360° photosphere ready & location pinned!"
+            : "Photo ready (locked NMPZ) & location pinned!"
+        );
+      });
+    } catch (err) {
+      showError("home-error", err.message);
+    }
+  };
+
+  const dropzone = $("home-dropzone");
+  dropzone.addEventListener("click", () => $("home-file-input").click());
+  dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      $("home-file-input").click();
+    }
+  });
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleHomeFileSelected(file);
+  });
+  $("home-file-input").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) handleHomeFileSelected(file);
+  });
+
+  $("btn-home-repick-loc").addEventListener("click", () => {
+    if (!homeUploadedItem) return;
+    openUploadLocModal(
+      homeUploadedItem,
+      (confirmed) => {
+        homeUploadedItem = confirmed;
+        renderHomeUploadedState();
+        showToast("Location updated!");
+      },
+      { lat: homeUploadedItem.lat, lng: homeUploadedItem.lng }
+    );
+  });
+
+  $("btn-home-clear-upload").addEventListener("click", () => {
+    homeUploadedItem = null;
+    renderHomeUploadedState();
+    $("home-file-input").click();
+  });
+
+  // Upload Location Picker Modal events
+  $("upload-is-pano-toggle").addEventListener("change", (e) => {
+    updateUploadDetectBadge(e.target.checked);
+  });
+  $("btn-close-upload-loc").addEventListener("click", closeUploadLocModal);
+  $("btn-cancel-upload-loc").addEventListener("click", closeUploadLocModal);
+  $("upload-loc-overlay").addEventListener("click", (e) => {
+    if (e.target === $("upload-loc-overlay")) closeUploadLocModal();
+  });
+  $("btn-confirm-upload-loc").addEventListener("click", () => {
+    if (!uploadLocPending || !uploadLocCoords) return;
+    const isPano = $("upload-is-pano-toggle").checked;
+    const confirmed = {
+      ...uploadLocPending,
+      isPanorama: isPano,
+      mediaType: isPano ? "upload_pano" : "upload_flat",
+      lat: uploadLocCoords.lat,
+      lng: uploadLocCoords.lng,
+    };
+    const cb = uploadLocCallback;
+    closeUploadLocModal();
+    if (cb) cb(confirmed);
+  });
+
+  // Home: Open Blind View (works for Street View Link OR Uploaded Photosphere / JPEG)
+  const openUploadedFromHome = async () => {
+    if (!homeUploadedItem) {
+      showError("home-error", "Upload an image and pin its location first.");
+      return;
+    }
+    const isFlat = homeUploadedItem.mediaType === "upload_flat";
+    const mode = isFlat ? "NMPZ" : getActivePillMode("home-mode-pills");
+    const showCompass = isFlat ? false : $("home-compass-toggle").checked;
+    const guessingEnabled = $("home-guess-toggle").checked;
+    showError("home-error", "");
+
+    if (!isFlat && mode === "Custom NMPZ") {
+      openStandalonePano(
+        {
+          mediaType: "upload_pano",
+          uploadId: homeUploadedItem.uploadId,
+          mediaUrl: homeUploadedItem.mediaUrl,
+          heading: 0,
+          pitch: 0,
+          fov: 75,
+        },
+        {
+          mode: "Custom NMPZ",
+          showCompass,
+          authorUpload: homeUploadedItem,
+          framingCustomNmpz: true,
+        }
+      );
+      return;
+    }
+
+    if (guessingEnabled) {
+      try {
+        const res = await fetch("/api/share", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            uploadId: homeUploadedItem.uploadId,
+            mediaType: homeUploadedItem.mediaType,
+            lat: homeUploadedItem.lat,
+            lng: homeUploadedItem.lng,
+            origWidth: homeUploadedItem.origWidth,
+            origHeight: homeUploadedItem.origHeight,
+            mode,
+            showCompass,
+            guessingEnabled: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not create guessable link.");
+        navigate(data.sharePath);
+      } catch (err) {
+        showError("home-error", err.message);
+      }
+      return;
+    }
+
+    openStandalonePano(
+      {
+        mediaType: homeUploadedItem.mediaType,
+        uploadId: homeUploadedItem.uploadId,
+        mediaUrl: homeUploadedItem.mediaUrl,
+        heading: 0,
+        pitch: 0,
+        fov: 75,
+      },
+      {
+        mode,
+        showCompass,
+        authorUpload: homeUploadedItem,
+      }
+    );
+  };
+
+  $("btn-open-upload-blind").addEventListener("click", openUploadedFromHome);
 
   // Home: Open Blind View
   const openFromHome = async () => {
@@ -1123,14 +1534,76 @@ function initEvents() {
     if (e.key === "Enter") openFromHome();
   });
 
-  // Home: Create Blind Share Link
+  // Home: Create Blind Share Link (supports Street View Link OR Uploaded Photosphere / JPEG)
   $("btn-home-share").addEventListener("click", async () => {
-    const url = $("home-url-input").value.trim();
     const mode = getActivePillMode("home-mode-pills");
     const showCompass = $("home-compass-toggle").checked;
     const guessingEnabled = $("home-guess-toggle").checked;
     showError("home-error", "");
 
+    if (homeSourceTab === "upload") {
+      if (!homeUploadedItem) {
+        showError("home-error", "Upload a photosphere or JPEG and pin its location first.");
+        return;
+      }
+      const isFlat = homeUploadedItem.mediaType === "upload_flat";
+      const effectiveMode = isFlat ? "NMPZ" : mode === "Moving" ? "NM" : mode;
+      const effectiveCompass = isFlat ? false : showCompass;
+
+      if (!isFlat && effectiveMode === "Custom NMPZ") {
+        openNmpzPreviewModal({
+          upload: homeUploadedItem,
+          pano: {
+            mediaType: "upload_pano",
+            uploadId: homeUploadedItem.uploadId,
+            mediaUrl: homeUploadedItem.mediaUrl,
+            heading: 0,
+            pitch: 0,
+            fov: 75,
+          },
+          showCompass: effectiveCompass,
+          guessingEnabled,
+        });
+        return;
+      }
+
+      const btn = $("btn-home-share");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/share", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            uploadId: homeUploadedItem.uploadId,
+            mediaType: homeUploadedItem.mediaType,
+            lat: homeUploadedItem.lat,
+            lng: homeUploadedItem.lng,
+            origWidth: homeUploadedItem.origWidth,
+            origHeight: homeUploadedItem.origHeight,
+            mode: effectiveMode,
+            showCompass: effectiveCompass,
+            guessingEnabled,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not create share link.");
+        const fullShareUrl = `${window.location.origin}${data.sharePath}`;
+        $("home-share-url").value = fullShareUrl;
+        $("home-share-result").classList.remove("hidden");
+        $("btn-visit-home-share").onclick = () => navigate(data.sharePath);
+        copyText(
+          fullShareUrl,
+          guessingEnabled ? "Guessable blind link copied!" : "Blind share link copied!"
+        );
+      } catch (err) {
+        showError("home-error", err.message);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    const url = $("home-url-input").value.trim();
     if (!url) {
       showError("home-error", "Paste a Google Maps Street View URL first.");
       return;
@@ -1197,25 +1670,41 @@ function initEvents() {
   $("btn-confirm-nmpz-preview").addEventListener("click", async () => {
     if (!nmpzPreviewViewer || !nmpzPreviewContext) return;
     const cam = nmpzPreviewViewer.getCamera();
-    const { url, pano, showCompass, guessingEnabled } = nmpzPreviewContext;
+    const { url, upload, pano, showCompass, guessingEnabled } = nmpzPreviewContext;
     showError("nmpz-preview-error", "");
 
     const btn = $("btn-confirm-nmpz-preview");
     btn.disabled = true;
     try {
+      const bodyPayload = upload
+        ? {
+            uploadId: upload.uploadId,
+            mediaType: upload.mediaType,
+            lat: upload.lat,
+            lng: upload.lng,
+            origWidth: upload.origWidth,
+            origHeight: upload.origHeight,
+            mode: "Custom NMPZ",
+            showCompass,
+            guessingEnabled,
+            heading: cam.heading,
+            pitch: cam.pitch,
+            fov: cam.fov,
+          }
+        : {
+            url,
+            panoid: pano.panoid,
+            mode: "Custom NMPZ",
+            showCompass,
+            guessingEnabled,
+            heading: cam.heading,
+            pitch: cam.pitch,
+            fov: cam.fov,
+          };
       const res = await fetch("/api/share", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url,
-          panoid: pano.panoid,
-          mode: "Custom NMPZ",
-          showCompass,
-          guessingEnabled,
-          heading: cam.heading,
-          pitch: cam.pitch,
-          fov: cam.fov,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not create Custom NMPZ link.");
@@ -1287,6 +1776,26 @@ function initEvents() {
     showToast("Loaded 5 mystery Street View locations!");
   });
 
+  // Challenge Builder: Upload Photosphere / JPEG round
+  $("btn-chal-upload").addEventListener("click", () => $("chal-file-input").click());
+  $("chal-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    showError("chal-error", "");
+    try {
+      showToast("Uploading & checking image...");
+      const meta = await uploadImageFile(file);
+      openUploadLocModal(meta, (confirmed) => {
+        chalUploadedRounds.push(confirmed);
+        renderChalUploadsList();
+        showToast("Uploaded round added to challenge!");
+      });
+    } catch (err) {
+      showError("chal-error", err.message);
+    }
+  });
+
   // Challenge Builder: Generate Challenge
   $("btn-create-chal").addEventListener("click", async () => {
     const title = $("chal-title").value.trim() || "Custom Challenge";
@@ -1299,19 +1808,33 @@ function initEvents() {
       .filter(Boolean);
 
     showError("chal-error", "");
-    if (urls.length === 0) {
-      showError("chal-error", "Paste at least one Google Maps Street View link.");
+    if (urls.length === 0 && chalUploadedRounds.length === 0) {
+      showError("chal-error", "Paste at least one Street View link or upload an image.");
       return;
     }
 
     const btn = $("btn-create-chal");
     btn.disabled = true;
-    btn.textContent = "Resolving locations...";
+    btn.textContent = "Creating challenge...";
     try {
       const res = await fetch("/api/challenges", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, mode, timeLimit, showCompass, urls }),
+        body: JSON.stringify({
+          title,
+          mode,
+          timeLimit,
+          showCompass,
+          urls,
+          uploadedRounds: chalUploadedRounds.map((u) => ({
+            uploadId: u.uploadId,
+            mediaType: u.mediaType,
+            lat: u.lat,
+            lng: u.lng,
+            origWidth: u.origWidth,
+            origHeight: u.origHeight,
+          })),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to create challenge.");
@@ -1390,13 +1913,25 @@ function initEvents() {
     const guessingEnabled = $("modal-guess-toggle").checked;
     showError("modal-share-error", "");
 
-    const payload = {
-      url: currentOriginalUrl || "",
-      panoid: currentPanoData.panoid,
-      mode,
-      showCompass,
-      guessingEnabled,
-    };
+    const payload = currentAuthorUpload
+      ? {
+          uploadId: currentAuthorUpload.uploadId,
+          mediaType: currentAuthorUpload.mediaType,
+          lat: currentAuthorUpload.lat,
+          lng: currentAuthorUpload.lng,
+          origWidth: currentAuthorUpload.origWidth,
+          origHeight: currentAuthorUpload.origHeight,
+          mode,
+          showCompass,
+          guessingEnabled,
+        }
+      : {
+          url: currentOriginalUrl || "",
+          panoid: currentPanoData.panoid,
+          mode,
+          showCompass,
+          guessingEnabled,
+        };
 
     // Standard NMPZ always spawns facing the default road direction (server applies panoYaw, pitch=0, fov=75).
     // Custom NMPZ (and NM/Moving) preserves the author's current camera perspective.
@@ -1507,6 +2042,10 @@ function initEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("upload-loc-overlay").classList.contains("hidden")) {
+      closeUploadLocModal();
+      return;
+    }
     if (e.key === "Escape" && !$("nmpz-preview-overlay").classList.contains("hidden")) {
       closeNmpzPreviewModal();
       return;

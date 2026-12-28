@@ -29,6 +29,7 @@ export class PanoViewer {
     this.lastDragTime = 0;
 
     // Pano state
+    this.mediaType = "streetview"; // "streetview" | "upload_pano" | "upload_flat"
     this.panoid = null;
     this.panoYaw = 0;
     this.panoPitch = 0;
@@ -78,6 +79,16 @@ export class PanoViewer {
     this.canvas.style.height = "100%";
     this.canvas.style.display = "block";
     this.container.appendChild(this.canvas);
+
+    // Flat NMPZ image display (used only for regular non-360° uploaded JPEGs)
+    this.flatWrap = document.createElement("div");
+    this.flatWrap.className = "flat-photo-wrap hidden";
+    this.flatImg = document.createElement("img");
+    this.flatImg.className = "flat-photo-img";
+    this.flatImg.alt = "Mystery location photo";
+    this.flatImg.draggable = false;
+    this.flatWrap.appendChild(this.flatImg);
+    this.container.appendChild(this.flatWrap);
 
     // Moving-mode road arrows overlay
     this.arrowsLayer = document.createElement("div");
@@ -258,7 +269,7 @@ export class PanoViewer {
   }
 
   _isLocked() {
-    return this.mode === "NMPZ" || this.mode === "Custom NMPZ";
+    return this.mediaType === "upload_flat" || this.mode === "NMPZ" || this.mode === "Custom NMPZ";
   }
 
   _bindEvents() {
@@ -505,13 +516,14 @@ export class PanoViewer {
     this._clearTileCache();
     this.hasBaseTexture = false;
 
-    this.panoid = pano.panoid;
+    this.mediaType = pano.mediaType || "streetview";
+    this.panoid = pano.panoid || null;
     this.panoYaw = typeof pano.panoYaw === "number" ? pano.panoYaw : 0;
     this.panoPitch = typeof pano.panoPitch === "number" ? pano.panoPitch : 0;
     this.panoRoll = typeof pano.panoRoll === "number" ? pano.panoRoll : 0;
     this.origWidth = pano.origWidth || null;
     this.origHeight = pano.origHeight || null;
-    this.zoomLevels = this._buildZoomLevels(pano);
+    this.zoomLevels = this.mediaType === "streetview" ? this._buildZoomLevels(pano) : [];
     this.links = Array.isArray(pano.links) ? pano.links : [];
 
     if (!options.keepCamera) {
@@ -531,6 +543,74 @@ export class PanoViewer {
     this.canvas.style.cursor = this._isLocked() ? "default" : "grab";
     this._notifyCamera();
 
+    // Case 1: Uploaded regular flat photo (locked NMPZ)
+    if (this.mediaType === "upload_flat" && pano.mediaUrl) {
+      this.flatWrap.classList.remove("hidden");
+      this.canvas.style.visibility = "hidden";
+      if (this.onLoadProgress) {
+        this.onLoadProgress({ loading: true, level: 0, label: "Loading photo..." });
+      }
+      try {
+        const img = await this._loadImage(pano.mediaUrl);
+        if (gen !== this.loadGeneration) return;
+        this.flatImg.src = img.src;
+        if (this.onLoadProgress) {
+          this.onLoadProgress({ loading: false, level: 1, label: "Ready" });
+        }
+      } catch {
+        if (gen === this.loadGeneration && this.onError) {
+          this.onError("Could not load uploaded photo.");
+        }
+      }
+      return;
+    }
+
+    // Hide flat image overlay for 360° WebGL rendering
+    this.flatWrap.classList.add("hidden");
+    this.flatImg.removeAttribute("src");
+    this.canvas.style.visibility = "visible";
+
+    // Case 2: Uploaded 360° equirectangular photosphere
+    if (this.mediaType === "upload_pano" && pano.mediaUrl) {
+      if (this.onLoadProgress) {
+        this.onLoadProgress({ loading: true, level: 0, label: "Loading 360° photosphere..." });
+      }
+      try {
+        const img = await this._loadImage(pano.mediaUrl);
+        if (gen !== this.loadGeneration) return;
+        let source = img;
+        // Downscale only if image exceeds GPU MAX_TEXTURE_SIZE
+        if (img.naturalWidth > this.maxTextureSize || img.naturalHeight > this.maxTextureSize) {
+          const scale = Math.min(
+            this.maxTextureSize / img.naturalWidth,
+            this.maxTextureSize / img.naturalHeight
+          );
+          const off = document.createElement("canvas");
+          off.width = Math.max(1, Math.floor(img.naturalWidth * scale));
+          off.height = Math.max(1, Math.floor(img.naturalHeight * scale));
+          off.getContext("2d").drawImage(img, 0, 0, off.width, off.height);
+          source = off;
+        }
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.baseTexture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        this.baseUScale = 1.0;
+        this.baseVScale = 1.0;
+        this.hasBaseTexture = true;
+        this.render();
+        if (this.onLoadProgress) {
+          this.onLoadProgress({ loading: false, level: 1, label: "Ready" });
+        }
+      } catch {
+        if (gen === this.loadGeneration && this.onError) {
+          this.onError("Could not load uploaded 360° photosphere.");
+        }
+      }
+      return;
+    }
+
+    // Case 3: Official Street View / Unofficial Google Photosphere (tiled LOD)
     if (this.onLoadProgress) {
       this.onLoadProgress({ loading: true, level: 0, label: "Loading panorama..." });
     }
@@ -989,6 +1069,13 @@ export class PanoViewer {
   }
 
   captureScreenshot() {
+    if (this.mediaType === "upload_flat" && this.flatImg && this.flatImg.naturalWidth) {
+      const c = document.createElement("canvas");
+      c.width = this.flatImg.naturalWidth;
+      c.height = this.flatImg.naturalHeight;
+      c.getContext("2d").drawImage(this.flatImg, 0, 0);
+      return c.toDataURL("image/png");
+    }
     this.render();
     return this.canvas.toDataURL("image/png");
   }
