@@ -1560,6 +1560,228 @@ html, body {
   color: var(--text-muted);
 }
 
+/* ==================== UPLOAD PHOTOSPHERE / JPEG & LOCATION PICKER ==================== */
+.source-tabs {
+  display: inline-flex;
+  background: rgba(5, 8, 13, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+  margin-bottom: 16px;
+}
+
+.source-tab {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.source-tab:hover {
+  color: var(--text);
+}
+
+.source-tab.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+.upload-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 12px;
+  background: rgba(5, 8, 13, 0.55);
+  padding: 26px 18px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.upload-dropzone:hover,
+.upload-dropzone.dragover {
+  border-color: var(--accent);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.upload-dropzone-icon {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 8px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: var(--accent-hover);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.upload-dropzone-text {
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.upload-dropzone-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.uploaded-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(5, 8, 13, 0.72);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  flex-wrap: wrap;
+}
+
+.uploaded-thumb {
+  width: 72px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #0a0d14;
+  flex-shrink: 0;
+}
+
+.uploaded-meta {
+  flex: 1;
+  min-width: 180px;
+}
+
+.uploaded-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.uploaded-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uploaded-type-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: var(--cyan);
+}
+
+.uploaded-type-badge.is-flat {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.4);
+  color: var(--violet);
+}
+
+.uploaded-loc {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--accent-hover);
+}
+
+.uploaded-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chal-uploads-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.chal-upload-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(5, 8, 13, 0.65);
+  border: 1px solid var(--border);
+}
+
+.upload-loc-card {
+  width: min(820px, 95vw);
+  max-height: 92vh;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 25px 70px rgba(0, 0, 0, 0.7);
+}
+
+.upload-detect-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.upload-detect-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.upload-loc-map-wrap {
+  width: 100%;
+  height: 370px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: #1a2230;
+}
+
+/* Flat NMPZ uploaded photo viewer */
+.flat-photo-wrap {
+  position: absolute;
+  inset: 0;
+  background: #0b0e14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.flat-photo-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  box-shadow: 0 12px 45px rgba(0, 0, 0, 0.6);
+  user-select: none;
+  pointer-events: none;
+}
+
 @media (max-width: 1120px) {
   .compass-wrap {
     top: 68px;

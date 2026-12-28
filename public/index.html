@@ -10,7 +10,7 @@
   <!-- Leaflet for free Challenge Mode guessing map -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <link rel="stylesheet" href="/styles.css?v=13" />
+  <link rel="stylesheet" href="/styles.css?v=14" />
 </head>
 <body>
   <!-- Toast notification -->
@@ -39,20 +39,58 @@
       </p>
 
       <div class="card paste-card">
-        <label class="input-label" for="home-url-input">Google Maps Street View Link</label>
-        <div class="input-row">
-          <input
-            id="home-url-input"
-            type="text"
-            class="text-input"
-            placeholder="Paste https://www.google.com/maps/@... or https://maps.app.goo.gl/..."
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button id="btn-open-blind" class="btn btn-primary">
-            <span>Open Blind View</span>
-            <span class="arrow">→</span>
-          </button>
+        <div class="source-tabs" id="home-source-tabs">
+          <button class="source-tab active" data-source="link" type="button">Google Street View Link</button>
+          <button class="source-tab" data-source="upload" type="button">Upload Photosphere / JPEG</button>
+        </div>
+
+        <!-- Tab 1: Paste Street View Link -->
+        <div id="home-source-link">
+          <label class="input-label" for="home-url-input">Google Maps Street View Link</label>
+          <div class="input-row">
+            <input
+              id="home-url-input"
+              type="text"
+              class="text-input"
+              placeholder="Paste https://www.google.com/maps/@... or https://maps.app.goo.gl/..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="btn-open-blind" class="btn btn-primary">
+              <span>Open Blind View</span>
+              <span class="arrow">→</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Upload Photosphere or Regular JPEG -->
+        <div id="home-source-upload" class="hidden">
+          <input id="home-file-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+          <div id="home-dropzone" class="upload-dropzone" tabindex="0">
+            <div class="upload-dropzone-icon">⬆</div>
+            <div class="upload-dropzone-text">
+              <strong>Click to upload</strong> or drag &amp; drop a 360° photosphere or regular JPEG
+            </div>
+            <div class="upload-dropzone-sub">
+              Auto-detects 360° panoramas vs. flat NMPZ photos · EXIF/GPS metadata is stripped automatically
+            </div>
+          </div>
+
+          <div id="home-uploaded-chip" class="uploaded-summary hidden">
+            <img id="home-uploaded-thumb" class="uploaded-thumb" alt="Uploaded preview" />
+            <div class="uploaded-meta">
+              <div class="uploaded-title-row">
+                <span id="home-uploaded-name" class="uploaded-name">photo.jpg</span>
+                <span id="home-uploaded-badge" class="uploaded-type-badge">360° Photosphere</span>
+              </div>
+              <div id="home-uploaded-loc" class="uploaded-loc mono">Location pinned ✓</div>
+            </div>
+            <div class="uploaded-actions">
+              <button id="btn-home-repick-loc" class="btn btn-secondary btn-sm" type="button">Change Pin</button>
+              <button id="btn-home-clear-upload" class="btn btn-secondary btn-sm" type="button">Replace</button>
+              <button id="btn-open-upload-blind" class="btn btn-primary btn-sm" type="button">Open Blind View →</button>
+            </div>
+          </div>
         </div>
 
         <div class="options-bar">
@@ -199,15 +237,24 @@
 
         <div class="form-field" style="margin-top: 18px;">
           <div class="label-row">
-            <label class="input-label" for="chal-urls">Street View Links (1 to 20 rounds, one per line)</label>
+            <label class="input-label" for="chal-urls">Street View Links (one per line)</label>
             <button id="btn-fill-sample-chal" class="link-btn" type="button">Load 5-Round Mystery Pack</button>
           </div>
           <textarea
             id="chal-urls"
             class="text-input textarea mono"
-            rows="6"
+            rows="5"
             placeholder="https://www.google.com/maps/@...&#10;https://maps.app.goo.gl/...&#10;..."
           ></textarea>
+        </div>
+
+        <div class="form-field" style="margin-top: 16px;">
+          <div class="label-row">
+            <label class="input-label">Uploaded Photospheres / JPEGs (Optional — mix with links or use alone)</label>
+            <input id="chal-file-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+            <button id="btn-chal-upload" class="btn btn-secondary btn-sm" type="button">+ Upload Photosphere / JPEG</button>
+          </div>
+          <div id="chal-uploads-list" class="chal-uploads-list hidden"></div>
         </div>
 
         <div id="chal-error" class="error-banner hidden"></div>
@@ -529,6 +576,49 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=13"></script>
+  <!-- ==================== UPLOAD LOCATION PICKER MODAL ==================== -->
+  <div id="upload-loc-overlay" class="result-overlay hidden">
+    <div class="upload-loc-card">
+      <div class="share-modal-header">
+        <div>
+          <h2>Pin the Exact Location</h2>
+          <p>Click on the map where this image was taken. Coordinates stay hidden from players until they guess.</p>
+        </div>
+        <button id="btn-close-upload-loc" class="modal-close-btn" title="Cancel">✕</button>
+      </div>
+
+      <div class="upload-detect-bar">
+        <img id="upload-loc-thumb" class="uploaded-thumb" alt="Upload preview" />
+        <div class="upload-detect-info">
+          <div class="uploaded-title-row">
+            <span id="upload-loc-filename" class="uploaded-name">photo.jpg</span>
+            <span id="upload-loc-badge" class="uploaded-type-badge">Detected: 360° Photosphere</span>
+          </div>
+          <label class="toggle-label" style="margin-top: 4px;">
+            <input type="checkbox" id="upload-is-pano-toggle" />
+            <span>Render as 360° equirectangular photosphere (uncheck for flat NMPZ photo)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="upload-loc-map-wrap">
+        <div id="upload-loc-map" class="result-map"></div>
+      </div>
+
+      <div id="upload-loc-error" class="error-banner hidden"></div>
+
+      <div class="nmpz-preview-footer">
+        <span id="upload-loc-coords" class="nmpz-preview-tip mono">Click anywhere on the map to drop the target pin</span>
+        <div class="share-modal-actions">
+          <button id="btn-cancel-upload-loc" class="btn btn-secondary">Cancel</button>
+          <button id="btn-confirm-upload-loc" class="btn btn-primary" disabled>
+            Confirm Location
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js?v=14"></script>
 </body>
 </html>
