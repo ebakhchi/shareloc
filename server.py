@@ -4,6 +4,7 @@ BlindView Server — Zero-dependency Python 3 server for blind Google Street Vie
 panorama rendering, sharing, and GeoGuessr-style challenges.
 """
 
+import base64
 import collections
 import json
 import math
@@ -22,6 +23,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(BASE_DIR, "data")
+UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
 STORE_PATH = os.path.join(DATA_DIR, "store.json")
 
 # Optional free cloud persistence via Upstash Redis REST API (zero pip dependencies!)
@@ -30,6 +32,7 @@ UPSTASH_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
 UPSTASH_KEY = os.environ.get("UPSTASH_STORE_KEY") or "shareloc:store:v1"
 
 os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -513,9 +516,87 @@ def resolve_full_location(raw_input):
     }
 
 
+def strip_jpeg_metadata(raw_bytes):
+    """
+    Losslessly strip EXIF/XMP/GPS/comment metadata (APP1..APP15, COM) from a JPEG
+    without re-encoding pixels, so players cannot inspect GPS coordinates from /api/media.
+    """
+    if len(raw_bytes) < 4 or raw_bytes[0] != 0xFF or raw_bytes[1] != 0xD8:
+        return raw_bytes
+    out = bytearray(b"\xff\xd8")
+    i = 2
+    n = len(raw_bytes)
+    while i < n:
+        if raw_bytes[i] != 0xFF:
+            out.extend(raw_bytes[i:])
+            break
+        while i < n and raw_bytes[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = raw_bytes[i]
+        i += 1
+        # Start of Scan (SOS) -> copy remainder of file verbatim
+        if marker == 0xDA:
+            out.extend(b"\xff\xda")
+            out.extend(raw_bytes[i:])
+            break
+        if marker == 0xD9:
+            out.extend(b"\xff\xd9")
+            break
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            out.extend(bytes([0xFF, marker]))
+            continue
+        if i + 2 > n:
+            break
+        seg_len = (raw_bytes[i] << 8) | raw_bytes[i + 1]
+        if seg_len < 2 or i + seg_len > n:
+            out.extend(bytes([0xFF, marker]))
+            out.extend(raw_bytes[i:])
+            break
+        # Strip APP1..APP15 (0xE1..0xEF: EXIF, GPS, XMP, IPTC) and COM (0xFE)
+        if (0xE1 <= marker <= 0xEF) or marker == 0xFE:
+            i += seg_len
+            continue
+        out.extend(bytes([0xFF, marker]))
+        out.extend(raw_bytes[i : i + seg_len])
+        i += seg_len
+    return bytes(out)
+
+
+def detect_gpano_in_bytes(raw_bytes):
+    """Check if raw JPEG/image bytes contain Google GPano XMP photosphere tags."""
+    # XMP lives near the start of JPEG files (first ~256KB)
+    head = raw_bytes[:262144]
+    if b"GPano:UsePanoramaViewer" in head or b"UsePanoramaViewer>True" in head:
+        return True
+    if b"ProjectionType>equirectangular" in head or b'ProjectionType="equirectangular"' in head:
+        return True
+    return False
+
+
 def strip_location_data(loc, allow_moving=True):
     """Return a strictly location-free view payload (ZERO lat/lng/address)."""
+    media_type = loc.get("mediaType", "streetview")
+    if media_type in ("upload_pano", "upload_flat"):
+        return {
+            "mediaType": media_type,
+            "uploadId": loc.get("uploadId"),
+            "mediaUrl": f"/api/media/{loc.get('uploadId')}",
+            "panoid": None,
+            "heading": loc.get("heading", 0.0),
+            "pitch": loc.get("pitch", 0.0),
+            "fov": loc.get("fov", 75.0),
+            "panoYaw": 0.0,
+            "panoPitch": 0.0,
+            "panoRoll": 0.0,
+            "origWidth": loc.get("origWidth"),
+            "origHeight": loc.get("origHeight"),
+            "zoomLevels": [],
+            "links": [],
+        }
     return {
+        "mediaType": "streetview",
         "panoid": loc["panoid"],
         "heading": loc.get("heading", 0.0),
         "pitch": loc.get("pitch", 0.0),
@@ -614,7 +695,7 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         if self.path in ("/", "/index.html") or self.path.startswith(("/v/", "/c/", "/create")):
             self.send_header("Cache-Control", "no-cache")
@@ -631,6 +712,48 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
                 "ok": True,
                 "storage": "upstash" if (UPSTASH_URL and UPSTASH_TOKEN) else "file",
             })
+
+        # 0b. Serve EXIF-stripped uploaded photospheres / JPEGs (local disk or Upstash Redis)
+        m_media = re.fullmatch(r"/api/media/([A-Za-z0-9]+)", path)
+        if m_media:
+            upload_id = m_media.group(1)
+            for ext, ctype in (("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp")):
+                fpath = os.path.join(UPLOADS_DIR, f"{upload_id}.{ext}")
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+            # Fallback to Upstash Redis (survives Render free-tier sleep/redeploy)
+            if UPSTASH_URL and UPSTASH_TOKEN:
+                try:
+                    res = _upstash_cmd("GET", f"shareloc:media:{upload_id}")
+                    raw_val = res.get("result")
+                    if raw_val:
+                        payload = json.loads(raw_val)
+                        data = base64.b64decode(payload["b64"])
+                        ctype = payload.get("ctype", "image/jpeg")
+                        ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
+                        try:
+                            with open(os.path.join(UPLOADS_DIR, f"{upload_id}.{ext}"), "wb") as f:
+                                f.write(data)
+                        except Exception:
+                            pass
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                except Exception as e:
+                    print(f"[warn] Upstash media fetch failed for {upload_id}: {e}")
+            return self.send_json({"error": "Uploaded image not found"}, 404)
 
         # 1. Tile proxy endpoint
         if path == "/api/tile":
@@ -696,7 +819,7 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
             return self.send_json({
                 "actualLat": loc["lat"],
                 "actualLng": loc["lng"],
-                "panoid": loc["panoid"],
+                "panoid": loc.get("panoid"),
                 "heading": loc.get("heading", 0.0),
                 "pitch": loc.get("pitch", 0.0),
                 "myGuess": my_guess,
@@ -778,6 +901,66 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        # 0. Raw binary image upload (photosphere or regular JPEG/PNG/WebP)
+        if path == "/api/upload":
+            length = int(self.headers.get("Content-Length", 0))
+            if length <= 0:
+                return self.send_json({"error": "Empty upload."}, 400)
+            if length > 26_000_000:
+                return self.send_json({"error": "Image too large (max 25 MB)."}, 413)
+
+            ctype = (self.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+            ext_map = {
+                "image/jpeg": "jpg",
+                "image/jpg": "jpg",
+                "image/png": "png",
+                "image/webp": "webp",
+            }
+            ext = ext_map.get(ctype)
+            if not ext:
+                return self.send_json({"error": "Unsupported image type. Please upload a JPEG, PNG, or WebP."}, 400)
+
+            raw = self.rfile.read(length)
+            gpano = detect_gpano_in_bytes(raw)
+            clean_bytes = strip_jpeg_metadata(raw) if ext == "jpg" else raw
+
+            try:
+                w = int(self.headers.get("X-Image-Width") or 0) or None
+                h = int(self.headers.get("X-Image-Height") or 0) or None
+            except ValueError:
+                w, h = None, None
+
+            ratio_is_pano = bool(w and h and w >= 1000 and 1.96 <= (w / float(h)) <= 2.04)
+            is_pano = gpano or ratio_is_pano
+            media_type = "upload_pano" if is_pano else "upload_flat"
+
+            upload_id = generate_id(10)
+            fpath = os.path.join(UPLOADS_DIR, f"{upload_id}.{ext}")
+            with open(fpath, "wb") as f:
+                f.write(clean_bytes)
+
+            # Also persist in Upstash Redis (for images <= 6 MB) so uploads survive Render restarts
+            if UPSTASH_URL and UPSTASH_TOKEN and len(clean_bytes) <= 6_000_000:
+                try:
+                    media_payload = json.dumps({
+                        "ctype": ctype,
+                        "b64": base64.b64encode(clean_bytes).decode("ascii"),
+                    })
+                    _upstash_cmd("SET", f"shareloc:media:{upload_id}", media_payload)
+                except Exception as e:
+                    print(f"[warn] Upstash media save failed for {upload_id}: {e}")
+
+            return self.send_json({
+                "ok": True,
+                "uploadId": upload_id,
+                "mediaUrl": f"/api/media/{upload_id}",
+                "isPanorama": is_pano,
+                "gpanoDetected": gpano,
+                "mediaType": media_type,
+                "width": w,
+                "height": h,
+            })
+
         try:
             body = self.read_json_body()
         except Exception:
@@ -806,10 +989,11 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self.send_json({"error": f"Failed to load panorama: {e}"}, 500)
 
-        # 2. Create a blind shareable link (/v/<id>)
+        # 2. Create a blind shareable link (/v/<id>) — supports Street View OR uploaded photosphere/JPEG
         if path == "/api/share":
             raw_url = (body.get("url") or "").strip()
             panoid = (body.get("panoid") or "").strip()
+            upload_id = (body.get("uploadId") or "").strip()
             mode = body.get("mode", "NM")
             if mode not in ("Moving", "NM", "NMPZ", "Custom NMPZ"):
                 mode = "NM"
@@ -817,25 +1001,72 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
             guessing_enabled = bool(body.get("guessingEnabled", False))
 
             try:
-                loc = resolve_full_location(raw_url if raw_url else panoid)
-                if guessing_enabled and (loc["lat"] is None or loc["lng"] is None):
-                    return self.send_json(
-                        {"error": "Could not determine coordinates for this panorama, so guessing cannot be enabled."},
-                        400,
-                    )
-                if mode == "NMPZ":
-                    # Standard NMPZ always spawns facing the default road direction (panoYaw, level, 75° FOV)
-                    loc["heading"] = loc.get("panoYaw", 0.0)
-                    loc["pitch"] = 0.0
-                    loc["fov"] = 75.0
+                if upload_id:
+                    if not re.fullmatch(r"[A-Za-z0-9]+", upload_id):
+                        return self.send_json({"error": "Invalid upload ID."}, 400)
+                    media_type = body.get("mediaType", "upload_flat")
+                    if media_type not in ("upload_pano", "upload_flat"):
+                        media_type = "upload_flat"
+                    lat = float(body["lat"]) if body.get("lat") is not None else None
+                    lng = float(body["lng"]) if body.get("lng") is not None else None
+                    if guessing_enabled and (lat is None or lng is None):
+                        return self.send_json({"error": "Please select the location on the map first."}, 400)
+
+                    # Regular flat photos are always locked NMPZ with no compass
+                    if media_type == "upload_flat":
+                        mode = "NMPZ"
+                        show_compass = False
+                    elif mode == "Moving":
+                        mode = "NM"
+
+                    heading = 0.0
+                    pitch = 0.0
+                    fov = 75.0
+                    if media_type == "upload_pano" and mode != "NMPZ":
+                        if body.get("heading") is not None:
+                            heading = float(body["heading"]) % 360.0
+                        if body.get("pitch") is not None:
+                            pitch = max(-85.0, min(85.0, float(body["pitch"])))
+                        if body.get("fov") is not None:
+                            fov = max(16.0, min(110.0, float(body["fov"])))
+
+                    loc = {
+                        "mediaType": media_type,
+                        "uploadId": upload_id,
+                        "panoid": None,
+                        "lat": lat,
+                        "lng": lng,
+                        "heading": heading,
+                        "pitch": pitch,
+                        "fov": fov,
+                        "panoYaw": 0.0,
+                        "panoPitch": 0.0,
+                        "panoRoll": 0.0,
+                        "origWidth": body.get("origWidth"),
+                        "origHeight": body.get("origHeight"),
+                        "zoomLevels": [],
+                        "links": [],
+                    }
                 else:
-                    # Override initial camera if user positioned it before sharing (especially for Custom NMPZ)
-                    if body.get("heading") is not None:
-                        loc["heading"] = float(body["heading"]) % 360.0
-                    if body.get("pitch") is not None:
-                        loc["pitch"] = max(-85.0, min(85.0, float(body["pitch"])))
-                    if body.get("fov") is not None:
-                        loc["fov"] = max(16.0, min(110.0, float(body["fov"])))
+                    loc = resolve_full_location(raw_url if raw_url else panoid)
+                    if guessing_enabled and (loc["lat"] is None or loc["lng"] is None):
+                        return self.send_json(
+                            {"error": "Could not determine coordinates for this panorama, so guessing cannot be enabled."},
+                            400,
+                        )
+                    if mode == "NMPZ":
+                        # Standard NMPZ always spawns facing the default road direction (panoYaw, level, 75° FOV)
+                        loc["heading"] = loc.get("panoYaw", 0.0)
+                        loc["pitch"] = 0.0
+                        loc["fov"] = 75.0
+                    else:
+                        # Override initial camera if user positioned it before sharing (especially for Custom NMPZ)
+                        if body.get("heading") is not None:
+                            loc["heading"] = float(body["heading"]) % 360.0
+                        if body.get("pitch") is not None:
+                            loc["pitch"] = max(-85.0, min(85.0, float(body["pitch"])))
+                        if body.get("fov") is not None:
+                            loc["fov"] = max(16.0, min(110.0, float(body["fov"])))
 
                 view_id = generate_id(8)
                 with store_lock:
@@ -904,14 +1135,14 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
             return self.send_json({
                 "actualLat": loc["lat"],
                 "actualLng": loc["lng"],
-                "panoid": loc["panoid"],
+                "panoid": loc.get("panoid"),
                 "heading": loc.get("heading", 0.0),
                 "pitch": loc.get("pitch", 0.0),
                 "myGuess": entry,
                 "allGuesses": ranked,
             })
 
-        # 3. Create a GeoGuessr-style Challenge (/c/<id>)
+        # 3. Create a GeoGuessr-style Challenge (/c/<id>) — supports Street View links AND uploaded images
         if path == "/api/challenges":
             title = (body.get("title") or "Custom Challenge").strip()[:80]
             mode = body.get("mode", "NM")
@@ -920,18 +1151,23 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
             time_limit = max(0, min(600, int(body.get("timeLimit", 0) or 0)))
             show_compass = bool(body.get("showCompass", True))
             urls = body.get("urls") or []
+            uploaded_rounds = body.get("uploadedRounds") or []
 
-            if not isinstance(urls, list) or len(urls) < 1:
-                return self.send_json({"error": "Add at least 1 Google Maps Street View link."}, 400)
-            if len(urls) > 20:
+            if not isinstance(urls, list):
+                urls = []
+            if not isinstance(uploaded_rounds, list):
+                uploaded_rounds = []
+
+            non_empty_urls = [str(u).strip() for u in urls if str(u).strip()]
+            total_requested = len(non_empty_urls) + len(uploaded_rounds)
+            if total_requested < 1:
+                return self.send_json({"error": "Add at least 1 Street View link or uploaded image."}, 400)
+            if total_requested > 20:
                 return self.send_json({"error": "Maximum 20 rounds per challenge."}, 400)
 
             resolved_rounds = []
             errors = []
-            for i, u in enumerate(urls):
-                u_str = str(u).strip()
-                if not u_str:
-                    continue
+            for i, u_str in enumerate(non_empty_urls):
                 try:
                     loc = resolve_full_location(u_str)
                     if loc["lat"] is None or loc["lng"] is None:
@@ -944,6 +1180,39 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
                     resolved_rounds.append(loc)
                 except Exception as e:
                     errors.append(f"Round {i + 1}: {e}")
+
+            for j, up in enumerate(uploaded_rounds):
+                r_num = len(non_empty_urls) + j + 1
+                if not isinstance(up, dict):
+                    errors.append(f"Uploaded round {r_num}: Invalid payload.")
+                    continue
+                uid = str(up.get("uploadId") or "").strip()
+                if not re.fullmatch(r"[A-Za-z0-9]+", uid):
+                    errors.append(f"Uploaded round {r_num}: Invalid upload ID.")
+                    continue
+                if up.get("lat") is None or up.get("lng") is None:
+                    errors.append(f"Uploaded round {r_num}: Missing pinned location.")
+                    continue
+                mtype = up.get("mediaType", "upload_flat")
+                if mtype not in ("upload_pano", "upload_flat"):
+                    mtype = "upload_flat"
+                resolved_rounds.append({
+                    "mediaType": mtype,
+                    "uploadId": uid,
+                    "panoid": None,
+                    "lat": float(up["lat"]),
+                    "lng": float(up["lng"]),
+                    "heading": float(up.get("heading", 0.0)) % 360.0 if mtype == "upload_pano" and mode != "NMPZ" else 0.0,
+                    "pitch": max(-85.0, min(85.0, float(up.get("pitch", 0.0)))) if mtype == "upload_pano" and mode != "NMPZ" else 0.0,
+                    "fov": max(16.0, min(110.0, float(up.get("fov", 75.0)))) if mtype == "upload_pano" and mode != "NMPZ" else 75.0,
+                    "panoYaw": 0.0,
+                    "panoPitch": 0.0,
+                    "panoRoll": 0.0,
+                    "origWidth": up.get("origWidth"),
+                    "origHeight": up.get("origHeight"),
+                    "zoomLevels": [],
+                    "links": [],
+                })
 
             if errors:
                 return self.send_json({"error": " | ".join(errors)}, 400)
@@ -995,7 +1264,7 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
                     "score": 0,
                     "actualLat": target["lat"],
                     "actualLng": target["lng"],
-                    "panoid": target["panoid"],
+                    "panoid": target.get("panoid"),
                     "heading": target.get("heading", 0.0),
                     "pitch": target.get("pitch", 0.0),
                 })
@@ -1012,7 +1281,7 @@ class BlindViewHandler(SimpleHTTPRequestHandler):
                 "guessLng": guess_lng,
                 "actualLat": target["lat"],
                 "actualLng": target["lng"],
-                "panoid": target["panoid"],
+                "panoid": target.get("panoid"),
                 "heading": target.get("heading", 0.0),
                 "pitch": target.get("pitch", 0.0),
                 "distanceKm": round(dist_km, 3),
